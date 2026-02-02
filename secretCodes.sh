@@ -66,7 +66,7 @@ for arg in "$@"; do
         --csv)      EXPORT_MODE="csv" ;;
         --json)     EXPORT_MODE="json" ;;
         --quiet)    QUIET=1 ;;
-        --help)
+        --help|-h)
             show_help
             exit 0
             ;;
@@ -155,17 +155,17 @@ finalize_json() {
 # ---------------- Secret Code Dump ----------------
 android_secret_code_dump() {
 
-    package_name_trim=$(adb shell 'pm list packages -s -f' \
+    # Get system package names into array
+    mapfile -t packages < <(adb shell 'pm list packages -s -f' \
         | awk -F 'package:' '{print $2}' \
         | awk -F '=' '{print $2}')
+    total=${#packages[@]}
+    current=0
 
-    for pkg in ${package_name_trim}; do
-
-        # Show package name in white if not in QUIET mode
-        [ "$QUIET" -eq 0 ] && echo -e "${WHITE}${pkg}${RESET}"
-
-        # Write package name to output file if text export mode
-        [ "$EXPORT_MODE" = "text" ] && echo "$pkg" >> "$output_file"
+    for pkg in "${packages[@]}"; do
+        ((current++))
+        # Update progress on same line with package name
+        [ "$QUIET" -eq 0 ] && printf "\r\033[K${YELLOW}Checking package ${current}/${total}: ${pkg}${RESET}" >&2
 
         # Extract secret codes using original reliable method
         codes=$(adb shell pm dump "$pkg" 2>/dev/null \
@@ -175,6 +175,13 @@ android_secret_code_dump() {
 
         # Skip packages with no codes
         [ -z "$codes" ] && continue
+
+        # Clear progress line and show package name
+        [ "$QUIET" -eq 0 ] && printf "\r\033[K${RESET}" >&2
+        [ "$QUIET" -eq 0 ] && echo -e "${WHITE}${pkg}${RESET}"
+
+        # Write package name to output file if text export mode
+        [ "$EXPORT_MODE" = "text" ] && echo "$pkg" >> "$output_file"
 
         # Process each found code
         while read -r code; do
@@ -200,6 +207,9 @@ EOF
         # Add a blank line between packages in text mode
         [ "$EXPORT_MODE" = "text" ] && echo >> "$output_file"
     done
+
+    # Clear progress line at end
+    [ "$QUIET" -eq 0 ] && printf "\r\033[K${RESET}" >&2
 }
 
 # ---------------- Run ----------------
