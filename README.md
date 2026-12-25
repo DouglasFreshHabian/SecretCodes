@@ -52,7 +52,7 @@ RZ8N1234XYZ	device
 1. Clone the repository:
 
 ```bash
-git clone https://github.com/traviszech/SecretCodes.git
+git clone https://github.com/DouglasFreshHabian/SecretCodes.git
 cd SecretCodes
 ```
 
