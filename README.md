@@ -24,8 +24,8 @@ Before you begin, ensure you have:
 sudo apt install adb -y
 ````
 
-* **USB debugging enabled** on the target Android device.
-* Exactly **one authorized device connected** to avoid ambiguous results.
+* **USB debugging** or **Wireless debugging** enabled on the target Android device.
+* Exactly **one authorized device connected** for default mode, or one selected wireless device with `-wireless`. For wireless debugging on Android 11+, use a current Android SDK Platform-Tools version.
 * Proper **authorization** to access the device.
 
 ---
@@ -70,6 +70,39 @@ chmod +x secretCodes.sh
 
 ---
 
+### 📡 Wireless ADB
+
+On Android 11 or newer, enable **Developer options → Wireless debugging** and connect the computer and phone to the same trusted network.
+
+1. On the phone, select **Pair device with pairing code**.
+2. Pair ADB using the IP address and pairing port displayed on the phone:
+
+```bash
+adb pair 192.168.1.50:37001
+```
+
+Enter the displayed pairing code when prompted. The pairing port is **different** from the debugging connection port.
+
+3. On the main Wireless debugging screen, find the **IP address & port**. Pass that connection endpoint to the script:
+
+```bash
+./secretCodes.sh -wireless 192.168.1.50:37123 --csv
+```
+
+Replace the example IP address and ports with those shown on your device.
+
+If ADB is already connected wirelessly (including via automatic discovery), no endpoint is required:
+
+```bash
+./secretCodes.sh -wireless --json --quiet
+```
+
+`--wireless` is an alias for `-wireless`. With no endpoint, exactly one authorized wireless device must be connected; USB devices are ignored. If multiple wireless devices are connected, supply the desired host and port explicitly.
+
+For an already configured legacy ADB-over-TCP connection, the same option works with the device's TCP port (often 5555). The script does not enable TCP debugging or pair devices automatically. Disable debugging when finished.
+
+---
+
 ### 📤 Export Options
 
 The script supports multiple output modes:
@@ -79,6 +112,7 @@ The script supports multiple output modes:
 | `--csv`      | Export results to CSV for spreadsheet use              |
 | `--json`     | Export results to JSON for programmatic use            |
 | `--quiet`    | Suppress console output, write directly to output file |
+| `-wireless [HOST:PORT]` | Use wireless ADB; optionally connect to a specific endpoint |
 | `--help`     | Display help menu                                      |
 
 **Examples:**

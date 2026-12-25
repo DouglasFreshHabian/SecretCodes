@@ -2,12 +2,14 @@
 
 # -----------------------------------------------------------
 # Android Secret Dialer Code Extraction Tool
-# Supports: --csv | --json | --quiet
+# Supports: --csv | --json | --quiet | -wireless [HOST:PORT]
 # -----------------------------------------------------------
 
 # ---------------- Defaults ----------------
 EXPORT_MODE="text"   # text | csv | json
 QUIET=0
+WIRELESS=0
+WIRELESS_ENDPOINT=""
 
 # ---------------- Colors ----------------
 RED='\033[1;31m'
@@ -53,29 +55,42 @@ Options:
   --csv        Export results to CSV format
   --json       Export results to JSON format
   --quiet      Suppress console output (log file only)
+  -wireless, --wireless [HOST:PORT]
+               Use an authorized wireless ADB device.
+               Optionally connect to a specific host and debugging port.
   --help       Show this help menu and exit
 
 Examples:
   $(basename "$0") --csv
-  $(basename "$0") --json --quiet${RESET}"
+  $(basename "$0") --json --quiet
+  $(basename "$0") -wireless
+  $(basename "$0") -wireless 192.168.1.50:37123 --csv${RESET}"
 }
 
 # ---------------- Parse Args ----------------
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --csv)      EXPORT_MODE="csv" ;;
         --json)     EXPORT_MODE="json" ;;
         --quiet)    QUIET=1 ;;
+        -wireless|--wireless)
+            WIRELESS=1
+            if [ "$#" -gt 1 ] && [[ "$2" != -* ]]; then
+                WIRELESS_ENDPOINT="$2"
+                shift
+            fi
+            ;;
         --help)
             show_help
             exit 0
             ;;
         *)
-            echo "Unknown option: $arg"
+            echo "Unknown option: $1" >&2
             echo "Use --help for usage information"
             exit 1
             ;;
     esac
+    shift
 done
 
 # ---------------- Trap Ctrl-C ----------------
@@ -87,11 +102,58 @@ command -v adb >/dev/null 2>&1 || {
     exit 1
 }
 
-device_count=$(adb devices | grep -w device | wc -l)
-if [ "$device_count" -ne 1 ]; then
-    echo -e "${RED}Expected exactly one connected device, found: ${device_count}${RESET}"
+# Pairing must be completed separately on Android 11+ before connecting.
+if [ -n "$WIRELESS_ENDPOINT" ]; then
+    if ! [[ "$WIRELESS_ENDPOINT" =~ ^([[:alnum:]][[:alnum:]_.-]*|\[[[:alnum:]:.%_-]+\]):[0-9]{1,5}$ ]]; then
+        echo -e "${RED}Invalid wireless endpoint. Use HOST:PORT (or [IPv6]:PORT).${RESET}" >&2
+        exit 1
+    fi
+    if ! connect_result=$(adb connect "$WIRELESS_ENDPOINT" 2>&1); then
+        echo -e "${RED}Wireless ADB connection failed: $connect_result${RESET}" >&2
+        exit 1
+    fi
+fi
+
+# Select authorized, online devices. Wireless transports use a host:port
+# serial or an Android wireless-debugging mDNS service name.
+if ! device_list=$(adb devices); then
+    echo -e "${RED}Unable to list ADB devices.${RESET}" >&2
     exit 1
 fi
+
+devices=()
+while read -r serial state _; do
+    state=${state%$'\r'}
+    [ "$state" = "device" ] || continue
+    if [ "$WIRELESS" -eq 1 ]; then
+        if [ -n "$WIRELESS_ENDPOINT" ]; then
+            [ "$serial" = "$WIRELESS_ENDPOINT" ] || continue
+        elif ! [[ "$serial" =~ :[0-9]+$ || "$serial" == *._adb-tls-connect._tcp || "$serial" == *._adb-tls-connect._tcp. ]]; then
+            continue
+        fi
+    fi
+    devices+=("$serial")
+done <<< "$device_list"
+
+if [ "$WIRELESS" -eq 1 ] && [ "${#devices[@]}" -ne 1 ]; then
+    echo -e "${RED}Expected exactly one authorized wireless ADB device, found: ${#devices[@]}${RESET}" >&2
+    if [ -n "$WIRELESS_ENDPOINT" ]; then
+        echo "$connect_result" >&2
+    fi
+    echo "Enable Wireless debugging, pair if required, and connect using -wireless HOST:PORT." >&2
+    adb devices -l >&2
+    exit 1
+elif [ "${#devices[@]}" -ne 1 ]; then
+    echo -e "${RED}Expected exactly one connected device, found: ${#devices[@]}${RESET}" >&2
+    exit 1
+fi
+
+ADB_SERIAL="${devices[0]}"
+
+# Pin every device command to the selected target, even with USB attached.
+adb_target() {
+    adb -s "$ADB_SERIAL" "$@"
+}
 
 # ---------------- Timestamp & Output ----------------
 timestamp=$(date +'%Y-%m-%d_%H-%M-%S')
@@ -102,9 +164,9 @@ case "$EXPORT_MODE" in
 esac
 
 # ---------------- Device Info ----------------
-man=$(adb shell getprop ro.product.manufacturer 2>/dev/null)
-model=$(adb shell getprop ro.product.model 2>/dev/null)
-os_ver=$(adb shell getprop ro.build.version.release 2>/dev/null)
+man=$(adb_target shell getprop ro.product.manufacturer 2>/dev/null)
+model=$(adb_target shell getprop ro.product.model 2>/dev/null)
+os_ver=$(adb_target shell getprop ro.build.version.release 2>/dev/null)
 
 # ---------------- Banner ----------------
 show_banner() {
@@ -115,6 +177,7 @@ show_banner() {
     echo -e "${WHITE} Manufacturer: ${CYAN}${man}${RESET}"
     echo -e "${WHITE} Model:        ${CYAN}${model}${RESET}"
     echo -e "${WHITE} OS Version:   ${CYAN}${os_ver}${RESET}"
+    echo -e "${WHITE} ADB Device:   ${CYAN}${ADB_SERIAL}${RESET}"
     echo -e "${WHITE} Output File:  ${CYAN}${output_file}${RESET}"
     echo -e "${WHITE} Mode:         ${CYAN}${EXPORT_MODE}${RESET}"
     echo -e "${WHITE}============================================================${RESET}"
@@ -155,7 +218,7 @@ finalize_json() {
 # ---------------- Secret Code Dump ----------------
 android_secret_code_dump() {
 
-    package_name_trim=$(adb shell 'pm list packages -s -f' \
+    package_name_trim=$(adb_target shell 'pm list packages -s -f' \
         | awk -F 'package:' '{print $2}' \
         | awk -F '=' '{print $2}')
 
@@ -168,7 +231,7 @@ android_secret_code_dump() {
         [ "$EXPORT_MODE" = "text" ] && echo "$pkg" >> "$output_file"
 
         # Extract secret codes using original reliable method
-        codes=$(adb shell pm dump "$pkg" 2>/dev/null \
+        codes=$(adb_target shell pm dump "$pkg" 2>/dev/null \
             | grep -E 'Scheme: "android_secret_code"|Authority: "[0-9].*"|Authority: "[A-Z].*"' \
             | awk -F '"' '/Authority:/ {print $2}' \
             | sort -u)
@@ -212,3 +275,5 @@ finalize_json
 
 [ "$QUIET" -eq 0 ] && echo
 [ "$QUIET" -eq 0 ] && echo -e "${GREEN}✔ Output written to: ${CYAN}${output_file}${RESET}"
+
+exit 0
